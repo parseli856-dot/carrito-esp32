@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#090d18">
+<title>CAR CONTROL | ESP32-S3</title>
+<style>
+:root{color-scheme:dark;--bg:#080c16;--panel:#111a2b;--panel2:#17233a;--cyan:#27d9f2;--blue:#4388ff;--red:#ff4d67;--green:#43e0a0;--muted:#91a2bf}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 50% 0%,#172a4b 0%,var(--bg) 55%);color:#eef5ff;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;display:flex;justify-content:center;padding:22px 16px calc(28px + env(safe-area-inset-bottom))}
+main{width:min(100%,470px)}.top{display:flex;align-items:center;justify-content:space-between;margin:8px 2px 20px}.brand{font-weight:900;letter-spacing:.13em;font-size:13px;color:var(--cyan)}h1{font-size:29px;line-height:1;margin:5px 0 0;letter-spacing:.04em}.tag{font-size:11px;color:var(--muted);letter-spacing:.16em}
+.panel{background:linear-gradient(145deg,#17243aee,#0e1728ee);border:1px solid #314666;border-radius:22px;padding:17px;box-shadow:0 16px 40px #0006;margin-bottom:16px}
+.statusrow{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:13px}.dot{width:10px;height:10px;border-radius:50%;background:var(--red);box-shadow:0 0 12px currentColor}.dot.on{background:var(--green);color:var(--green)}#status{font-weight:800;color:#fff;font-size:15px}.connect{width:100%;border:0;border-radius:14px;padding:16px;margin-top:14px;background:linear-gradient(90deg,#20cce8,#398cff);color:#04101b;font-weight:900;font-size:16px;letter-spacing:.04em;box-shadow:0 7px 24px #168ad955}
+.connect:disabled{opacity:.55}.hint{color:var(--muted);font-size:12px;line-height:1.45;margin:11px 2px 0}
+.readout{display:flex;justify-content:space-between;align-items:center}.readout small{color:var(--muted);letter-spacing:.14em}.readout strong{font-size:14px;color:var(--cyan)}
+.pad{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;max-width:350px;margin:18px auto 8px}
+.ctrl{min-height:94px;border:1px solid #3b5579;border-radius:19px;background:linear-gradient(145deg,#203451,#121e32);color:#eef7ff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;box-shadow:inset 0 1px #ffffff12,0 8px 16px #0005;touch-action:none;user-select:none;-webkit-user-select:none}
+.ctrl .arrow{font-size:35px;line-height:1;font-weight:300}.ctrl .word{font-size:10px;font-weight:900;letter-spacing:.16em;color:#a9c4e9}
+.ctrl:active,.ctrl.active{background:linear-gradient(145deg,#087caa,#214b83);border-color:var(--cyan);box-shadow:0 0 24px #18cce955,inset 0 1px #ffffff33;transform:translateY(1px)}
+.ctrl.empty{visibility:hidden}.ctrl.stop{background:linear-gradient(145deg,#70283c,#321a2b);border-color:#a83b58}.ctrl.stop .arrow{font-size:26px;color:#ff7187}.ctrl.stop .word{color:#ff9aaa}
+.footer{text-align:center;color:#7488a8;font-size:11px;line-height:1.5;margin:10px 14px}.keys{color:#9fb6d8}
+@media(max-height:700px){.ctrl{min-height:76px}.pad{gap:8px}.panel{padding:13px}}
+</style>
+</head>
+<body>
+<main>
+  <header class="top"><div><div class="brand">ESP32-S3 • WIRELESS DRIVE</div><h1>CAR CONTROL</h1></div></header>
+  <section class="panel">
+    <div class="statusrow"><span id="dot" class="dot"></span><span id="status">DESCONECTADO</span></div>
+    <button id="connect" class="connect">CONECTAR ESP32</button>
+    <p class="hint">Conecta desde Chrome en Android. La ESP32 debe estar encendida y anunciando <b>Carrito_ESP32</b>.</p>
+  </section>
+  <section class="panel">
+    <div class="readout"><small>CONTROL DIRECCIONAL</small><strong id="last">COMANDO: —</strong></div>
+    <div class="pad">
+      <div class="ctrl empty"></div>
+      <button class="ctrl" data-command="F" aria-label="Avanzar"><span class="arrow">▲</span><span class="word">FORWARD</span></button>
+      <div class="ctrl empty"></div>
+      <button class="ctrl" data-command="L" aria-label="Izquierda"><span class="arrow">◀</span><span class="word">LEFT</span></button>
+      <button class="ctrl stop" data-command="S" aria-label="Detener"><span class="arrow">■</span><span class="word">STOP</span></button>
+      <button class="ctrl" data-command="R" aria-label="Derecha"><span class="arrow">▶</span><span class="word">RIGHT</span></button>
+      <div class="ctrl empty"></div>
+      <button class="ctrl" data-command="B" aria-label="Retroceder"><span class="arrow">▼</span><span class="word">BACK</span></button>
+      <div class="ctrl empty"></div>
+    </div>
+    <p class="hint">Mantén presionada una dirección para enviar el comando. Al soltar, la página envía <b>S</b> automáticamente. El botón STOP detiene de inmediato.</p>
+  </section>
+  <p class="footer">Comandos BLE: F · B · L · R · S<br><span class="keys">También puedes usar las flechas del teclado y la barra espaciadora.</span><br>Prueba inicial sin motores conectados.</p>
+</main>
+<script>
+const SERVICE = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+const RX = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+let device = null, server = null, tx = null, busy = false, activeCommand = null;
+const $ = id => document.getElementById(id);
+function setStatus(text, connected=false) {
+  $('status').textContent = text;
+  $('dot').classList.toggle('on', connected);
+  $('connect').textContent = connected ? 'DESCONECTAR' : 'CONECTAR ESP32';
+}
+function showCommand(c) { $('last').textContent = 'COMANDO: ' + c; }
+async function writeCommand(c) {
+  if (!tx || !tx.service.device.gatt.connected) return;
+  const bytes = new TextEncoder().encode(c);
+  try {
+    if (tx.properties.write) await tx.writeValueWithResponse(bytes);
+    else if (tx.properties.writeWithoutResponse) await tx.writeValueWithoutResponse(bytes);
+    else throw new Error('La característica RX no permite escritura.');
+    showCommand(c);
+  } catch(e) {
+    setStatus('ERROR AL ENVIAR', false);
+    console.error(e);
+  }
+}
+async function connect() {
+  if (!navigator.bluetooth) {
+    alert('Web Bluetooth no está disponible. Abre esta página en Chrome para Android mediante una dirección HTTPS.');
+    return;
+  }
+  try {
+    $('connect').disabled = true;
+    setStatus('BUSCANDO ESP32…');
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{name: 'Carrito_ESP32'}],
+      optionalServices: [SERVICE]
+    });
+    device.addEventListener('gattserverdisconnected', () => {
+      tx = null; server = null; activeCommand = null;
+      document.querySelectorAll('.ctrl.active').forEach(b=>b.classList.remove('active'));
+      setStatus('DESCONECTADO', false);
+    });
+    setStatus('CONECTANDO…');
+    server = await device.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE);
+    tx = await service.getCharacteristic(RX);
+    setStatus('CONECTADO: ' + device.name, true);
+  } catch(e) {
+    console.error(e);
+    setStatus('NO CONECTADO', false);
+    alert('No se pudo conectar: ' + (e.message || e));
+  } finally {
+    $('connect').disabled = false;
+  }
+}
+async function disconnect() {
+  try { if (tx) await writeCommand('S'); } catch(e) {}
+  if (device && device.gatt.connected) device.gatt.disconnect();
+  tx = null; server = null; activeCommand = null;
+  setStatus('DESCONECTADO', false);
+}
+$('connect').addEventListener('click', () => {
+  if (device && device.gatt.connected) disconnect(); else connect();
+});
+function press(button, command) {
+  if (!tx || !device?.gatt.connected) { setStatus('CONECTA PRIMERO', false); return; }
+  if (activeCommand === command) return;
+  if (activeCommand) writeCommand('S');
+  activeCommand = command;
+  button.classList.add('active');
+  writeCommand(command);
+}
+function release(button) {
+  if (!button.classList.contains('active')) return;
+  button.classList.remove('active');
+  if (activeCommand && activeCommand !== 'S') writeCommand('S');
+  activeCommand = null;
+}
+document.querySelectorAll('[data-command]').forEach(button => {
+  const command = button.dataset.command;
+  button.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    if (command === 'S') { activeCommand = 'S'; writeCommand('S'); button.classList.add('active'); }
+    else press(button, command);
+  });
+  const up = e => { e.preventDefault(); release(button); };
+  button.addEventListener('pointerup', up);
+  button.addEventListener('pointercancel', up);
+  button.addEventListener('lostpointercapture', up);
+  button.addEventListener('contextmenu', e=>e.preventDefault());
+});
+window.addEventListener('blur', () => {
+  document.querySelectorAll('[data-command].active').forEach(b=>b.classList.remove('active'));
+  if (activeCommand && activeCommand !== 'S') writeCommand('S');
+  activeCommand = null;
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && activeCommand && activeCommand !== 'S') {
+    writeCommand('S'); activeCommand = null;
+    document.querySelectorAll('[data-command].active').forEach(b=>b.classList.remove('active'));
+  }
+});
+document.addEventListener('keydown', e => {
+  const map = {ArrowUp:'F',ArrowDown:'B',ArrowLeft:'L',ArrowRight:'R',' ':'S'};
+  const c = map[e.key]; if (!c || e.repeat) return; e.preventDefault();
+  const b = [...document.querySelectorAll('[data-command]')].find(x=>x.dataset.command===c);
+  if (b) { if(c==='S') writeCommand('S'); else press(b,c); }
+});
+document.addEventListener('keyup', e => {
+  const map = {ArrowUp:'F',ArrowDown:'B',ArrowLeft:'L',ArrowRight:'R',' ':'S'};
+  const c = map[e.key]; if (!c) return; e.preventDefault();
+  const b = [...document.querySelectorAll('[data-command]')].find(x=>x.dataset.command===c);
+  if (b) release(b);
+});
+</script>
+</body>
+</html>
